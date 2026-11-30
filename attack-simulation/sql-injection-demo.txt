@@ -1,0 +1,3 @@
+#http://100.120.139.42/vulnerabilities/sqli
+You need to paste this in the 'User ID'-field and hit 'Submit' to trigger the alert
+1' UNION SELECT NULL,NULL #

