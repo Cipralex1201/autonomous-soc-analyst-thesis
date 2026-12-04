@@ -86,6 +86,12 @@ human-review guidance. Normal validated assessments are `completed`; technical
 failures are `failed` while preserving any collected evidence and errors.
 Configured request and tool budgets prevent unbounded API usage.
 
+The assessment also contains a containment decision with `NONE`, `BLOCK_IP`,
+or `ISOLATE_HOST`, a target, and a concise reason. Targets must match observed
+alert or investigation evidence; `BLOCK_IP` additionally requires a valid IP
+address. This decision is recorded with the verdict but is not executed by the
+agent, and it does not change the separate `ESCALATE`/`CLOSE` classification.
+
 The `check` command performs a zero-result `match_all` search against
 `ELASTIC_ALERT_INDEX`, so the API key only needs read access to that index; it
 does not call the cluster-level `ping` endpoint. Authentication (401),
@@ -140,16 +146,16 @@ erase the local JSONL archive.
 
 Create a writer API key with these privileges:
 
-* `manage` on `soc-triage-traces-v1` so existing trace indices can receive
-  additive searchable-field mappings
+* `manage` on `soc-triage-traces-v1` and `soc-triage-results-v1` so existing
+  indices can receive additive searchable-field mappings
 * `create_index`, `create_doc`, and `index` or `all` on those two indices
 * no read or write access to alert or telemetry indices is needed beyond the
   existing read credential
 
-Trace mapping updates add explicitly typed root-level metric fields to the
-existing versioned index; they do not delete, reindex, or replace existing
-investigation records. Nested Query DSL and result content remain disabled for
-dynamic indexing.
+Trace mapping updates add explicitly typed root-level metric fields and the
+containment fields to existing versioned indices; they do not delete, reindex,
+or replace existing investigation records. Nested Query DSL and result content
+remain disabled for dynamic indexing.
 
 In Kibana Stack Management, create data views named
 `SOC triage traces` for `soc-triage-traces-v1` and `SOC triage results` for

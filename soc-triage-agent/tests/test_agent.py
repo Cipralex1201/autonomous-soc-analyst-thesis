@@ -451,6 +451,12 @@ def test_assembled_openai_payload_uses_strict_structured_output_schemas() -> Non
     assert output_schema["additionalProperties"] is False
     assert set(output_schema["required"]) == set(output_schema["properties"])
     assert output_schema["properties"]["evidence"]["type"] == "array"
+    assert "containment" in output_schema["required"]
+    assert output_schema["$defs"]["ContainmentDecision"]["properties"]["operation"]["enum"] == [
+        "NONE",
+        "BLOCK_IP",
+        "ISOLATE_HOST",
+    ]
 
 
 def test_trace_keeps_auditable_sequence_without_duplicate_sdk_response_or_ciphertext(tmp_path) -> None:
@@ -660,3 +666,140 @@ def test_trace_indexes_elasticsearch_execution_failure_category(tmp_path) -> Non
     assert failure["error"]["stage"] == "execution"
     assert failure["duration_seconds"] >= 0
     assert failure["result_size_bytes"] > 0
+
+
+def test_containment_choices_are_in_final_assessment_and_do_not_change_proposed_action() -> None:
+    cases = [
+        ("NONE", None, alert(), "false_positive", "CLOSE"),
+        ("BLOCK_IP", "192.0.2.10", alert(), "true_positive", "ESCALATE"),
+        (
+            "ISOLATE_HOST",
+            "endpoint-1",
+            AlertContext(alert_id="alert-host", host_name="endpoint-1"),
+            "uncertain",
+            "ESCALATE",
+        ),
+    ]
+    for operation, target, alert_context, classification, proposed_action in cases:
+        openai = Mock()
+        openai.responses.create.return_value = response([], json.dumps({
+            "assessment": classification,
+            "severity": "medium",
+            "confidence": 0.8,
+            "summary": "Assessment based on observed evidence.",
+            "evidence": ["Observed investigation evidence."],
+            "missing_evidence": [],
+            "recommended_next_steps": [],
+            "containment": {
+                "operation": operation,
+                "target": target,
+                "reason": "The available evidence supports this decision.",
+            },
+        }))
+
+        report = TriageAgent(settings(), Mock(), openai).run(alert_context)
+
+        assert report.assessment == classification
+        assert report.proposed_action == proposed_action
+        assert report.containment.operation == operation
+        assert report.containment.target == target
+        assert report.containment.reason == "The available evidence supports this decision."
+
+
+def test_containment_target_must_be_observed_in_alert_or_tool_results() -> None:
+    openai = Mock()
+    openai.responses.create.return_value = response([], json.dumps({
+        "assessment": "true_positive",
+        "severity": "high",
+        "confidence": 0.9,
+        "summary": "Suspicious activity was observed.",
+        "evidence": ["Suspicious activity was observed."],
+        "missing_evidence": [],
+        "recommended_next_steps": [],
+        "containment": {
+            "operation": "BLOCK_IP",
+            "target": "198.51.100.99",
+            "reason": "The address is hostile.",
+        },
+    }))
+
+    report = TriageAgent(settings(), Mock(), openai).run(alert())
+
+    assert report.execution_status == "failed"
+    assert report.containment.operation == "NONE"
+    assert "not observed" in (report.error or "")
+
+
+def test_containment_is_serialized_to_jsonl_and_elasticsearch_result(tmp_path) -> None:
+    openai = Mock()
+    openai.responses.create.return_value = response([], json.dumps({
+        "assessment": "true_positive",
+        "severity": "high",
+        "confidence": 0.9,
+        "summary": "The host is actively compromised.",
+        "evidence": ["Endpoint evidence supports isolation."],
+        "missing_evidence": [],
+        "recommended_next_steps": [],
+        "containment": {
+            "operation": "ISOLATE_HOST",
+            "target": "endpoint-1",
+            "reason": "Active compromise evidence indicates imminent spread.",
+        },
+    }))
+    runtime_settings = settings(
+        investigation_trace_directory=str(tmp_path),
+        investigation_trace_elastic_enabled=True,
+    )
+    elastic = Mock()
+    tools = Mock()
+    tools.elastic = elastic
+    report = TriageAgent(runtime_settings, tools, openai).run(
+        AlertContext(alert_id="alert-host", host_name="endpoint-1")
+    )
+    events = [
+        json.loads(line)
+        for line in next(tmp_path.glob("*.jsonl")).read_text(encoding="utf-8").splitlines()
+    ]
+    completed = next(event for event in events if event["event_type"] == "investigation.completed")
+    persisted_report = elastic.index_investigation_result.call_args.args[2]
+
+    assert report.containment.operation == "ISOLATE_HOST"
+    assert completed["final"]["verdict"]["containment"]["target"] == "endpoint-1"
+    assert persisted_report["containment"] == completed["final"]["verdict"]["containment"]
+    elastic.ensure_trace_mappings.assert_called_once()
+
+
+def test_containment_target_can_come_from_investigation_tool_results() -> None:
+    openai = Mock()
+    openai.responses.create.side_effect = [
+        response([function_call("search_elasticsearch", {
+            "index": "logs-*",
+            "query": {"term": {"source.ip": "198.51.100.45"}},
+        })], response_id="response-1"),
+        response([], json.dumps({
+            "assessment": "true_positive",
+            "severity": "high",
+            "confidence": 0.9,
+            "summary": "Hostile traffic was observed.",
+            "evidence": ["Source IP 198.51.100.45 generated hostile traffic."],
+            "missing_evidence": [],
+            "recommended_next_steps": [],
+            "containment": {
+                "operation": "BLOCK_IP",
+                "target": "198.51.100.45",
+                "reason": "The investigation observed hostile traffic from this address.",
+            },
+        })),
+    ]
+    tools = Mock()
+    tools.search_elasticsearch.return_value = ToolResult(
+        tool_name="search_elasticsearch",
+        ok=True,
+        data={"source_ip": "198.51.100.45"},
+    )
+
+    report = TriageAgent(settings(), tools, openai).run(alert())
+
+    assert report.execution_status == "completed"
+    assert report.containment.operation == "BLOCK_IP"
+    assert report.containment.target == "198.51.100.45"

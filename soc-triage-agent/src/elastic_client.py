@@ -103,6 +103,14 @@ class ElasticClient:
                     "failed_tool_call_count": {"type": "integer"},
                     "model_request_count": {"type": "integer"},
                     "processing_duration_seconds": {"type": "double"},
+                    "containment": {
+                        "type": "object",
+                        "properties": {
+                            "operation": {"type": "keyword"},
+                            "target": {"type": "keyword"},
+                            "reason": {"type": "text"},
+                        },
+                    },
                     "token_usage": {"type": "object", "enabled": False},
                     "configuration": {"type": "object", "enabled": False},
                     "summary": {"type": "text"},
@@ -119,6 +127,21 @@ class ElasticClient:
         writer.indices.put_mapping(
             index=self.settings.elastic_triage_traces_index,
             body={"properties": trace_metric_properties},
+        )
+        writer.indices.put_mapping(
+            index=self.settings.elastic_triage_results_index,
+            body={
+                "properties": {
+                    "containment": {
+                        "type": "object",
+                        "properties": {
+                            "operation": {"type": "keyword"},
+                            "target": {"type": "keyword"},
+                            "reason": {"type": "text"},
+                        },
+                    }
+                }
+            },
         )
 
     def index_trace_event(self, index: str, investigation_id: str, sequence: int, event: Mapping[str, Any]) -> Any:

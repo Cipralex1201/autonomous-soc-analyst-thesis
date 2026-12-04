@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import ipaddress
 from datetime import datetime
 from typing import Any, Literal
 
@@ -138,6 +139,46 @@ ProposedAction = Literal["ESCALATE", "CLOSE"]
 ExecutionStatus = Literal["completed", "partial", "failed"]
 
 
+class ContainmentDecision(BaseModel):
+    operation: Literal["NONE", "BLOCK_IP", "ISOLATE_HOST"] = Field(
+        default="NONE",
+        description="Containment decision based on the investigation evidence.",
+    )
+    target: str | None = Field(
+        default=None,
+        description="Observed IP address or endpoint identifier; null for NONE.",
+    )
+    reason: str = Field(
+        default="No immediate containment is justified.",
+        description="Concise, evidence-based justification.",
+    )
+
+    @model_validator(mode="after")
+    def validate_operation_target(self) -> "ContainmentDecision":
+        if self.operation == "NONE":
+            if self.target is not None:
+                raise ValueError("target must be null when operation is NONE")
+        elif self.operation == "BLOCK_IP":
+            if self.target is None:
+                raise ValueError("target must be an IP address for BLOCK_IP")
+            try:
+                ipaddress.ip_address(self.target)
+            except ValueError as exc:
+                raise ValueError("target must be a valid IPv4 or IPv6 address") from exc
+        elif self.operation == "ISOLATE_HOST":
+            if self.target is None or not self.target.strip():
+                raise ValueError("target must be a nonempty endpoint identifier for ISOLATE_HOST")
+            self.target = self.target.strip()
+        return self
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("reason must be nonempty")
+        return value.strip()
+
+
 class TriageAssessment(BaseModel):
     assessment: Assessment
     severity: str
@@ -146,6 +187,7 @@ class TriageAssessment(BaseModel):
     evidence: list[str] = Field(default_factory=list)
     missing_evidence: list[str] = Field(default_factory=list)
     recommended_next_steps: list[str] = Field(default_factory=list)
+    containment: ContainmentDecision = Field(default_factory=ContainmentDecision)
 
 
 class TriageReport(BaseModel):
@@ -160,6 +202,7 @@ class TriageReport(BaseModel):
     evidence: list[str] = Field(default_factory=list)
     missing_evidence: list[str] = Field(default_factory=list)
     recommended_next_steps: list[str] = Field(default_factory=list)
+    containment: ContainmentDecision = Field(default_factory=ContainmentDecision)
     tool_call_count: int = Field(ge=0)
     model_request_count: int = Field(ge=0)
     processing_duration_seconds: float = Field(ge=0)

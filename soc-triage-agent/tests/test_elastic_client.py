@@ -222,14 +222,17 @@ def test_trace_mappings_add_searchable_step_metrics() -> None:
 
     client.ensure_trace_mappings()
 
-    mapping = client_api.indices.put_mapping.call_args.kwargs["body"]["properties"]
-    assert mapping["input_tokens"] == {"type": "integer"}
-    assert mapping["api_latency_seconds"] == {"type": "double"}
-    assert mapping["tool_status"] == {"type": "keyword"}
-    assert mapping["total_hits"] == {"type": "long"}
-    assert mapping["aggregation_names"] == {"type": "keyword"}
-    assert mapping["failure_category"] == {"type": "keyword"}
+    trace_mapping = client_api.indices.put_mapping.call_args_list[0].kwargs["body"]["properties"]
+    result_mapping = client_api.indices.put_mapping.call_args_list[1].kwargs["body"]["properties"]
+    assert trace_mapping["input_tokens"] == {"type": "integer"}
+    assert trace_mapping["api_latency_seconds"] == {"type": "double"}
+    assert trace_mapping["tool_status"] == {"type": "keyword"}
+    assert trace_mapping["total_hits"] == {"type": "long"}
+    assert trace_mapping["aggregation_names"] == {"type": "keyword"}
+    assert trace_mapping["failure_category"] == {"type": "keyword"}
+    assert result_mapping["containment"]["properties"]["operation"] == {"type": "keyword"}
     assert client_api.indices.create.call_count == 2
+    assert client_api.indices.put_mapping.call_count == 2
 
 
 def test_field_caps_uses_client_request_timeout_not_field_caps_keyword() -> None:

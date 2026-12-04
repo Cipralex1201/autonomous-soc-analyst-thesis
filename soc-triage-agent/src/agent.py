@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from openai import OpenAI
@@ -35,6 +36,17 @@ def _value(item: Any, key: str, default: Any = None) -> Any:
     if isinstance(item, Mapping):
         return item.get(key, default)
     return getattr(item, key, default)
+
+
+def _iter_string_values(value: Any) -> Iterator[str]:
+    if isinstance(value, Mapping):
+        for child in value.values():
+            yield from _iter_string_values(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _iter_string_values(child)
+    elif isinstance(value, str):
+        yield value
 
 
 class TriageAgent:
@@ -205,7 +217,7 @@ class TriageAgent:
                     )
                 calls = [item for item in output if _value(item, "type") == "function_call"]
                 if not calls:
-                    assessment = self._parse_assessment(response)
+                    assessment = self._parse_assessment(response, alert, tool_results)
                     report = self._report(
                         alert, investigation_id, assessment, requests, tool_calls,
                         successful_tool_calls, failed_tool_calls, tool_results,
@@ -332,7 +344,7 @@ class TriageAgent:
                         "serialized_response_bytes": serialized_size({"output": final_output}),
                     },
                 )
-            assessment = self._parse_assessment(final_response)
+            assessment = self._parse_assessment(final_response, alert, tool_results)
             report = self._report(
                 alert, investigation_id, assessment, requests, tool_calls,
                 successful_tool_calls, failed_tool_calls, tool_results,
@@ -666,15 +678,52 @@ class TriageAgent:
             items.append(summary)
         return {"item_count": len(output), "items": items}
 
-    @staticmethod
-    def _parse_assessment(response: Any) -> TriageAssessment:
+    @classmethod
+    def _parse_assessment(
+        cls,
+        response: Any,
+        alert: AlertContext,
+        tool_results: list[ToolResult],
+    ) -> TriageAssessment:
         text = _value(response, "output_text")
         if not text:
             raise InvestigationError("model returned no structured assessment")
         try:
-            return TriageAssessment.model_validate_json(text)
+            assessment = TriageAssessment.model_validate_json(text)
+            cls._validate_containment_target(assessment, alert, tool_results)
+            return assessment
         except (ValidationError, ValueError, TypeError) as exc:
             raise InvestigationError(f"malformed structured assessment: {exc}") from exc
+
+    @staticmethod
+    def _validate_containment_target(
+        assessment: TriageAssessment,
+        alert: AlertContext,
+        tool_results: list[ToolResult],
+    ) -> None:
+        decision = assessment.containment
+        if decision.operation == "NONE":
+            return
+
+        observed_values = list(_iter_string_values(alert.model_dump(mode="json")))
+        for result in tool_results:
+            observed_values.extend(_iter_string_values(result.data))
+
+        if decision.operation == "BLOCK_IP":
+            if decision.target is None:
+                raise ValueError("BLOCK_IP target is required")
+            target = ipaddress.ip_address(decision.target)
+            observed_ips = set()
+            for value in observed_values:
+                try:
+                    observed_ips.add(ipaddress.ip_address(value))
+                except ValueError:
+                    continue
+            if target not in observed_ips:
+                raise ValueError("BLOCK_IP target was not observed in the alert or investigation results")
+        elif decision.operation == "ISOLATE_HOST":
+            if decision.target not in observed_values:
+                raise ValueError("ISOLATE_HOST target was not observed in the alert or investigation results")
 
     def _report(
         self,
@@ -702,6 +751,7 @@ class TriageAgent:
             summary=assessment.summary,
             evidence=assessment.evidence,
             missing_evidence=assessment.missing_evidence,
+            containment=assessment.containment,
             recommended_next_steps=(
                 assessment.recommended_next_steps
                 + (["Human review is required before implementing any closure decision."]
